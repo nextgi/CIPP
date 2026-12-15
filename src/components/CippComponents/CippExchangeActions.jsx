@@ -1,24 +1,35 @@
-﻿import { TrashIcon, MagnifyingGlassIcon, PlayCircleIcon } from "@heroicons/react/24/outline";
-import {
-  Archive,
-  MailOutline,
-  Visibility,
-  PhonelinkLock,
-  Key,
-  PostAdd,
-  Gavel,
-  Language,
-  Outbox,
-  NotificationImportant,
-  DataUsage,
-  MailLock,
-  SettingsEthernet,
-  CalendarMonth,
-  PersonAdd,
-  Email,
-} from "@mui/icons-material";
+﻿import { CippIcons } from "../../utils/icon-registry"
 import { useSettings } from "../../hooks/use-settings.js";
 import { useMemo } from "react";
+import { MfaVerifyForm } from "./CippMfaVerifyForm";
+import { CippSharedMailboxLicenseAlert } from "./CippSharedMailboxLicenseAlert";
+import CippMailboxCustomAttributeRows, {
+  canEditMailboxCustomAttributes,
+} from "./CippMailboxCustomAttributeRows";
+import timezoneList from "../../data/timezoneList.json";
+import { workDayOptions, workTimeOptions } from "../../utils/get-onboarding-fixes";
+import { tenantScope } from "../../utils/tenant-selection";
+
+const timezoneOptions = timezoneList.map((tz) => ({
+  label: `${tz.standardTime} - ${tz.timezone}`,
+  value: tz.standardTime,
+}));
+
+const calendarPermissionLevels = [
+  { value: "Author", label: "Author" },
+  { value: "Contributor", label: "Contributor" },
+  { value: "Editor", label: "Editor" },
+  { value: "Owner", label: "Owner" },
+  { value: "NonEditingAuthor", label: "Non Editing Author" },
+  { value: "PublishingAuthor", label: "Publishing Author" },
+  { value: "PublishingEditor", label: "Publishing Editor" },
+  { value: "Reviewer", label: "Reviewer" },
+  { value: "LimitedDetails", label: "Limited Details" },
+  { value: "AvailabilityOnly", label: "Availability Only" },
+];
+
+// Exchange only sends a sharing notification for these levels
+const notifyLevels = ["AvailabilityOnly", "LimitedDetails", "Reviewer", "Editor"];
 
 export const CippExchangeActions = () => {
   const tenant = useSettings().currentTenant;
@@ -33,7 +44,7 @@ export const CippExchangeActions = () => {
       queryKey: `users-${tenant}`,
       data: {
         Endpoint: "users",
-        tenantFilter: tenant,
+        ...tenantScope(tenant),
         $select: "id,displayName,userPrincipalName,mail",
         $top: 999,
       },
@@ -46,7 +57,7 @@ export const CippExchangeActions = () => {
       label: "Bulk Add Mailbox Permissions",
       type: "POST",
       url: "/api/ExecModifyMBPerms",
-      icon: <PersonAdd />,
+      icon: <CippIcons.PersonAdd />,
       data: {
         userID: "UPN",
       },
@@ -138,22 +149,84 @@ export const CippExchangeActions = () => {
 
         return {
           mailboxRequests: bulkRequestData,
-          tenantFilter: tenant,
+          ...tenantScope(tenant),
         };
       },
       color: "primary",
     },
     {
-      label: "Edit permissions",
+      label: "Bulk Add Calendar Permissions",
+      type: "POST",
+      url: "/api/ExecModifyCalPerms",
+      icon: <CippIcons.CalendarMonth />,
+      confirmText: "Add the specified calendar permissions to the selected mailboxes?",
+      multiPost: false,
+      fields: [
+        {
+          type: "autoComplete",
+          name: "calendarUsers",
+          label: "Users to give access",
+          multiple: true,
+          creatable: false,
+          api: userApiConfig,
+          validators: { required: "Select at least one user" },
+        },
+        {
+          type: "autoComplete",
+          name: "permissionLevel",
+          label: "Permission Level",
+          multiple: false,
+          creatable: false,
+          validators: { required: "Select a permission level" },
+          options: calendarPermissionLevels,
+        },
+        {
+          type: "switch",
+          name: "canViewPrivateItems",
+          label: "Delegate with private item access",
+          condition: { field: "permissionLevel", compareType: "valueEq", compareValue: "Editor" },
+        },
+        {
+          type: "switch",
+          name: "sendNotification",
+          label:
+            "Send notification (Availability Only, Limited Details, Reviewer and Editor only)",
+        },
+      ],
+      customDataformatter: (rows, action, formData) => {
+        const mailboxArray = Array.isArray(rows) ? rows : [rows];
+        const level = formData.permissionLevel?.value;
+        const permission = {
+          UserID: formData.calendarUsers,
+          PermissionLevel: level,
+          Modification: "Add",
+          CanViewPrivateItems: level === "Editor" && !!formData.canViewPrivateItems,
+          SendNotificationToUser: notifyLevels.includes(level) && !!formData.sendNotification,
+        };
+        return {
+          mailboxRequests: mailboxArray.map((mailbox) => ({
+            // The object id skips a lookup and is never ambiguous
+            userID: mailbox.ExternalDirectoryObjectId || mailbox.UPN,
+            permissions: [permission],
+          })),
+          ...tenantScope(tenant),
+        };
+      },
+      color: "primary",
+    },
+    {
+      label: "Exchange Settings",
       link: "/identity/administration/users/user/exchange?userId=[ExternalDirectoryObjectId]",
-      color: "info",
-      icon: <Key />,
+      pinned: true,
+      multiPost: false,
+      color: "success",
+      icon: <CippIcons.Mail />,
     },
     {
       label: "Research Compromised Account",
-      link: "/identity/administration/users/user/bec?userId=[ExternalDirectoryObjectId]",
+      link: "/identity/administration/bec/case?userId=[ExternalDirectoryObjectId]",
       color: "info",
-      icon: <MagnifyingGlassIcon />,
+      icon: <CippIcons.MagnifyingGlassIcon />,
     },
     {
       label: "Send MFA Push",
@@ -162,13 +235,14 @@ export const CippExchangeActions = () => {
       data: {
         UserEmail: "UPN",
       },
-      confirmText: "Are you sure you want to send an MFA request to [UPN]?",
-      icon: <PhonelinkLock />,
+      children: ({ formHook, row }) => <MfaVerifyForm formControl={formHook} row={row} />,
+      confirmText: "Send an MFA request to [UPN]?",
+      icon: <CippIcons.PhonelinkLock />,
     },
     {
       label: "Convert Mailbox",
       type: "POST",
-      icon: <Email />,
+      icon: <CippIcons.Email />,
       url: "/api/ExecConvertMailbox",
       data: { ID: "UPN" },
       fields: [
@@ -184,6 +258,7 @@ export const CippExchangeActions = () => {
           ],
           validators: { required: "Please select a mailbox type" },
         },
+        { name: "sharedMailboxLicenseWarning", component: CippSharedMailboxLicenseAlert },
       ],
       confirmText:
         "Pick the type of mailbox you want to convert [UPN] of mailbox type [recipientTypeDetails] to:",
@@ -192,9 +267,9 @@ export const CippExchangeActions = () => {
     {
       label: "Enable Online Archive",
       type: "POST",
-      icon: <Archive />,
+      icon: <CippIcons.Archive />,
       url: "/api/ExecEnableArchive",
-      data: { ID: "Id", username: "UPN" },
+      data: { ID: "ExchangeGuid", username: "UPN" },
       confirmText: "Are you sure you want to enable the online archive for [UPN]?",
       multiPost: false,
       condition: (row) => row.ArchiveGuid === "00000000-0000-0000-0000-000000000000",
@@ -203,7 +278,7 @@ export const CippExchangeActions = () => {
       label: "Set Retention Policy",
       type: "POST",
       url: "/api/ExecSetMailboxRetentionPolicies",
-      icon: <MailLock />,
+      icon: <CippIcons.MailLock />,
       confirmText: "Set the specified retention policy for selected mailboxes?",
       multiPost: false,
       fields: [
@@ -220,7 +295,7 @@ export const CippExchangeActions = () => {
             valueField: "Name",
             queryKey: `RetentionPolicies-${tenant}`,
             data: {
-              tenantFilter: tenant,
+              ...tenantScope(tenant),
             },
           },
         },
@@ -238,7 +313,7 @@ export const CippExchangeActions = () => {
         return {
           PolicyName: policyName,
           Mailboxes: mailboxes,
-          tenantFilter: tenant,
+          ...tenantScope(tenant),
         };
       },
       color: "primary",
@@ -246,19 +321,19 @@ export const CippExchangeActions = () => {
     {
       label: "Enable Auto-Expanding Archive",
       type: "POST",
-      icon: <PostAdd />,
+      icon: <CippIcons.PostAdd />,
       url: "/api/ExecEnableAutoExpandingArchive",
-      data: { ID: "Id", username: "UPN" },
+      data: { ID: "ExchangeGuid", username: "UPN" },
       confirmText:
         "Are you sure you want to enable auto-expanding archive for [UPN]? The archive must already be enabled.",
       multiPost: false,
       condition: (row) => row.ArchiveGuid !== "00000000-0000-0000-0000-000000000000",
     },
     {
-      label: "Set Global Address List visibility",
+      label: "Set Global Address List Visibility",
       type: "POST",
       url: "/api/ExecHideFromGAL",
-      icon: <Visibility />,
+      icon: <CippIcons.EyeIcon />,
       data: {
         ID: "UPN",
       },
@@ -266,7 +341,7 @@ export const CippExchangeActions = () => {
         {
           type: "radio",
           name: "HidefromGAL",
-          label: "Global Address List visibility",
+          label: "Global Address List Visibility",
           options: [
             { label: "Hidden", value: true },
             { label: "Shown", value: false },
@@ -278,10 +353,34 @@ export const CippExchangeActions = () => {
         "Are you sure you want to set the global address list state for [UPN]? Changes can take up to 72 hours to take effect.",
     },
     {
+      label: "Set Focused Inbox",
+      type: "POST",
+      url: "/api/ExecSetFocusedInbox",
+      icon: <CippIcons.Inbox />,
+      condition: (row) =>
+        row.recipientTypeDetails === "UserMailbox" || row.recipientTypeDetails === "SharedMailbox",
+      data: {
+        ID: "UPN",
+      },
+      fields: [
+        {
+          type: "radio",
+          name: "FocusedInboxOn",
+          label: "Focused Inbox",
+          options: [
+            { label: "On", value: true },
+            { label: "Off", value: false },
+          ],
+          validators: { required: "Please select a Focused Inbox state" },
+        },
+      ],
+      confirmText: "Are you sure you want to set Focused Inbox for [UPN]?",
+    },
+    {
       label: "Start Managed Folder Assistant",
       type: "POST",
       url: "/api/ExecStartManagedFolderAssistant",
-      icon: <PlayCircleIcon />,
+      icon: <CippIcons.PlayCircleIcon />,
       data: {
         ID: "ExchangeGuid",
         UserPrincipalName: "UPN",
@@ -291,7 +390,7 @@ export const CippExchangeActions = () => {
     {
       label: "Delete Mailbox",
       type: "POST",
-      icon: <TrashIcon />,
+      icon: <CippIcons.Delete />,
       url: "/api/RemoveUser",
       data: { ID: "UPN" },
       confirmText: "Are you sure you want to delete [UPN]?",
@@ -300,7 +399,7 @@ export const CippExchangeActions = () => {
     {
       label: "Set Copy Sent Items for Delegated Mailboxes",
       type: "POST",
-      icon: <MailOutline />,
+      icon: <CippIcons.MailOutlined />,
       condition: (row) =>
         row.recipientTypeDetails === "UserMailbox" || row.recipientTypeDetails === "SharedMailbox",
       url: "/api/ExecCopyForSent",
@@ -323,9 +422,9 @@ export const CippExchangeActions = () => {
       label: "Set Litigation Hold",
       type: "POST",
       url: "/api/ExecSetLitigationHold",
-      data: { UPN: "UPN", Identity: "Id" },
+      data: { UPN: "UPN", Identity: "ExchangeGuid" },
       confirmText: "What do you want to set the Litigation Hold to?",
-      icon: <Gavel />,
+      icon: <CippIcons.Gavel />,
       condition: (row) => row.LicensedForLitigationHold === true,
       fields: [
         {
@@ -345,9 +444,9 @@ export const CippExchangeActions = () => {
       label: "Set Retention Hold",
       type: "POST",
       url: "/api/ExecSetRetentionHold",
-      data: { UPN: "UPN", Identity: "Id" },
+      data: { UPN: "UPN", Identity: "ExchangeGuid" },
       confirmText: "What do you want to set Retention Hold to?",
-      icon: <MailLock />,
+      icon: <CippIcons.MailLock />,
       fields: [
         {
           type: "switch",
@@ -360,9 +459,9 @@ export const CippExchangeActions = () => {
       label: "Set Mailbox Locale",
       type: "POST",
       url: "/api/ExecSetMailboxLocale",
-      data: { user: "UPN", ProhibitSendQuota: true },
+      data: { user: "UPN" },
       confirmText: "Enter a locale, e.g. en-US",
-      icon: <Language />,
+      icon: <CippIcons.Language />,
       fields: [
         {
           label: "Locale",
@@ -374,12 +473,134 @@ export const CippExchangeActions = () => {
       ],
     },
     {
+      label: "Set Mailbox Time Zone",
+      type: "POST",
+      url: "/api/ExecSetMailboxTimeZone",
+      data: { UPN: "UPN", Identity: "ExchangeGuid" },
+      confirmText:
+        "Set the time zone for [UPN]? This updates the mailbox time zone and the working hours time zone. Existing calendar items are not moved; use Migrate Calendar Time Zone for that.",
+      icon: <CippIcons.AccessTime />,
+      fields: [
+        {
+          type: "autoComplete",
+          name: "TimeZone",
+          label: "Time zone",
+          multiple: false,
+          creatable: false,
+          options: timezoneOptions,
+          validators: { required: "Please select a time zone" },
+        },
+      ],
+    },
+    {
+      label: "Set Working Hours",
+      type: "POST",
+      url: "/api/ExecSetMailboxWorkingHours",
+      data: { user: "UPN" },
+      confirmText:
+        "Set the working hours for [UPN]? They use the time zone of the mailbox.",
+      icon: <CippIcons.Schedule />,
+      fields: [
+        {
+          type: "autoComplete",
+          name: "Days",
+          label: "Working days",
+          multiple: true,
+          creatable: false,
+          options: workDayOptions,
+          validators: { required: "Please select the working days" },
+        },
+        {
+          type: "autoComplete",
+          name: "StartTime",
+          label: "Working hours start",
+          multiple: false,
+          creatable: false,
+          options: workTimeOptions,
+          validators: { required: "Please select a start time" },
+        },
+        {
+          type: "autoComplete",
+          name: "EndTime",
+          label: "Working hours end",
+          multiple: false,
+          creatable: false,
+          options: workTimeOptions,
+          validators: { required: "Please select an end time" },
+        },
+      ],
+    },
+    {
+      label: "Migrate Calendar Time Zone",
+      type: "POST",
+      url: "/api/ExecCalendarTimeZoneMigration",
+      data: { UPN: "UPN", Identity: "ExchangeGuid" },
+      confirmText:
+        "Move [UPN] to a new time zone? This sets the mailbox and working hours time zone, then moves the future meetings this mailbox organises to the new time zone at the same local time. Attendees receive a meeting update.",
+      icon: <CippIcons.Schedule />,
+      fields: [
+        {
+          type: "autoComplete",
+          name: "FromTimeZone",
+          label: "Current time zone",
+          multiple: false,
+          creatable: false,
+          options: timezoneOptions,
+          validators: { required: "Please select the current time zone" },
+        },
+        {
+          type: "autoComplete",
+          name: "ToTimeZone",
+          label: "New time zone",
+          multiple: false,
+          creatable: false,
+          options: timezoneOptions,
+          validators: { required: "Please select the new time zone" },
+        },
+      ],
+    },
+    {
+      label: "Set Custom Attributes",
+      type: "POST",
+      url: "/api/ExecSetMailboxCustomAttributes",
+      data: { userid: "UPN", Identity: "ExchangeGuid" },
+      confirmText:
+        "Set the selected custom attributes on [UPN]? Empty values clear that attribute; unlisted attributes are left unchanged.",
+      icon: <CippIcons.Edit />,
+      condition: (row) => canEditMailboxCustomAttributes(row),
+      fields: [
+        {
+          name: "attributeRows",
+          component: CippMailboxCustomAttributeRows,
+        },
+      ],
+      customDataformatter: (rows, action, formData) => {
+        const mailboxArray = (Array.isArray(rows) ? rows : [rows]).filter((mailbox) =>
+          canEditMailboxCustomAttributes(mailbox)
+        );
+        const attrs = {};
+        (formData.attributeRows || []).forEach((row) => {
+          const attrName = row?.attribute?.value ?? row?.attribute;
+          if (attrName) {
+            attrs[attrName] = row?.value ?? "";
+          }
+        });
+
+        return mailboxArray.map((mailbox) => ({
+          ...tenantScope(mailbox.Tenant || mailbox.tenantFilter || tenant),
+          userid: mailbox.UPN || mailbox.UserPrincipalName,
+          Identity: mailbox.ExchangeGuid,
+          ...attrs,
+        }));
+      },
+    },
+    {
       label: "Set Max Send/Receive Size",
       type: "POST",
       url: "/api/ExecSetMailboxEmailSize",
       data: { UPN: "UPN", id: "ExternalDirectoryObjectId" },
       confirmText: "Enter a size in from 1 to 150. Leave blank to not change.",
-      icon: <SettingsEthernet />,
+      icon: <CippIcons.SettingsEthernet />,
       fields: [
         {
           label: "Send Size(MB)",
@@ -401,7 +622,7 @@ export const CippExchangeActions = () => {
       url: "/api/ExecSetMailboxQuota",
       data: { user: "UPN", ProhibitSendQuota: true },
       confirmText: "Enter a quota. e.g. 1000MB, 10GB,1TB",
-      icon: <Outbox />,
+      icon: <CippIcons.Outbox />,
       fields: [
         {
           label: "Quota",
@@ -421,7 +642,7 @@ export const CippExchangeActions = () => {
         ProhibitSendReceiveQuota: true,
       },
       confirmText: "Enter a quota. e.g. 1000MB, 10GB,1TB",
-      icon: <DataUsage />,
+      icon: <CippIcons.DataUsage />,
       fields: [
         {
           label: "Quota",
@@ -438,7 +659,7 @@ export const CippExchangeActions = () => {
       url: "/api/ExecSetMailboxQuota",
       data: { user: "UPN", IssueWarningQuota: true },
       confirmText: "Enter a quota. e.g. 1000MB, 10GB,1TB",
-      icon: <NotificationImportant />,
+      icon: <CippIcons.NotificationImportant />,
       fields: [
         {
           label: "Quota",
@@ -455,7 +676,7 @@ export const CippExchangeActions = () => {
       url: "/api/ExecSetCalendarProcessing",
       data: { UPN: "UPN" },
       confirmText: "Configure calendar processing settings for [UPN]",
-      icon: <CalendarMonth />,
+      icon: <CippIcons.CalendarIcon />,
       condition: (row) =>
         row.recipientTypeDetails === "RoomMailbox" ||
         row.recipientTypeDetails === "EquipmentMailbox",
@@ -556,3 +777,9 @@ export const CippExchangeActions = () => {
 };
 
 export default CippExchangeActions;
+
+export const actionSearch = {
+  page: "/identity/administration/users/user/exchange",
+  idParam: "userId",
+  useActions: CippExchangeActions,
+};
